@@ -16,7 +16,13 @@ from sqlalchemy import desc
 from sqlalchemy.orm import Session
 
 from app.adapters.manual_import.adapter import build_manual_ad
-from app.arbitrage.engine import calculate_profitability, scan_arbitrage_opportunities
+from app.arbitrage.engine import (
+    ad_matches_conditions,
+    ad_matches_payment,
+    calculate_profitability,
+    parse_restrictions,
+    scan_arbitrage_opportunities,
+)
 from app.backtesting.engine import evaluate_delayed_execution
 from app.database.session import get_db
 from app.fees.optimizer import find_compatible_networks
@@ -67,6 +73,24 @@ def _dec(v: Any, default: str = "0") -> Decimal:
         return Decimal(default)
 
 
+def _direct_ad_url(
+    exchange_code: str,
+    merchant_id: str | None,
+    direction: str,
+    asset: str = "USDT",
+    fiat: str = "INR",
+    fallback_url: str | None = "",
+) -> str:
+    """Resolve direct merchant/advertiser profile URL when merchant_id is available."""
+    ex = (exchange_code or "").lower()
+    mid = (merchant_id or "").strip()
+    if ex == "binance" and mid:
+        return f"https://p2p.binance.com/en/advertiserDetail?advertiserNo={mid}"
+    if ex == "bybit" and mid and mid != "0":
+        return f"https://www.bybit.com/en/p2p/profile/{mid}/{asset}/{fiat}/item"
+    return fallback_url or ""
+
+
 # ──────────────────────────────────────────────
 # Health & Collector Control
 # ──────────────────────────────────────────────
@@ -96,8 +120,11 @@ async def trigger_refresh():
 @router.get("/overview")
 def get_overview(
     capital_inr: float = Query(100000, gt=0),
+    payment: Optional[str] = Query(None),
+    executable_only: bool = Query(False),
+    no_conditions_only: bool = Query(False),
+    max_btc: Optional[float] = Query(None, ge=0),
     max_quote_age_seconds: int = Query(180, ge=10),
-    verified_only: bool = Query(True),
     db: Session = Depends(get_db),
 ):
     now = datetime.now(timezone.utc)
@@ -108,17 +135,25 @@ def get_overview(
     ]
 
     ads = db.query(P2PAdvertisement).filter(P2PAdvertisement.is_active == True).all()  # noqa: E712
+    all_fresh_buys = [a for a in ads if a.direction == "BUY" and _age_seconds(a.fetched_at) <= max_quote_age_seconds]
+    all_fresh_sells = [a for a in ads if a.direction == "SELL" and _age_seconds(a.fetched_at) <= max_quote_age_seconds]
+
+    available_payments = sorted({
+        m
+        for a in all_fresh_buys + all_fresh_sells
+        for m in json.loads(a.payment_methods or "[]")
+        if m and not str(m).startswith("Method ")
+    })
+
     fresh_buys = [
-        a for a in ads
-        if a.direction == "BUY"
-        and _age_seconds(a.fetched_at) <= max_quote_age_seconds
-        and (not verified_only or a.is_verified_merchant)
+        a for a in all_fresh_buys
+        if ad_matches_payment(json.loads(a.payment_methods or "[]"), payment)
+        and ad_matches_conditions(a.restrictions, no_conditions_only=no_conditions_only, max_btc=max_btc)
     ]
     fresh_sells = [
-        a for a in ads
-        if a.direction == "SELL"
-        and _age_seconds(a.fetched_at) <= max_quote_age_seconds
-        and (not verified_only or a.is_verified_merchant)
+        a for a in all_fresh_sells
+        if ad_matches_payment(json.loads(a.payment_methods or "[]"), payment)
+        and ad_matches_conditions(a.restrictions, no_conditions_only=no_conditions_only, max_btc=max_btc)
     ]
 
     cheapest_buy = min(fresh_buys, key=lambda a: _dec(a.price)) if fresh_buys else None
@@ -148,6 +183,7 @@ def get_overview(
         {
             "exchange_code": a.exchange_code,
             "adv_id": a.adv_id,
+            "merchant_id": a.merchant_id,
             "merchant_name": a.merchant_name,
             "price": a.price,
             "available_qty": a.available_qty,
@@ -157,7 +193,8 @@ def get_overview(
             "is_verified_merchant": a.is_verified_merchant,
             "completed_orders": a.completed_orders,
             "completion_rate": a.completion_rate,
-            "adv_url": a.adv_url,
+            "adv_url": _direct_ad_url(a.exchange_code, a.merchant_id, a.direction, a.asset, a.fiat, a.adv_url),
+            "restrictions": a.restrictions,
             "data_source": a.data_source,
             "fetched_at": a.fetched_at,
         }
@@ -167,6 +204,7 @@ def get_overview(
         {
             "exchange_code": a.exchange_code,
             "adv_id": a.adv_id,
+            "merchant_id": a.merchant_id,
             "merchant_name": a.merchant_name,
             "price": a.price,
             "available_qty": a.available_qty,
@@ -176,7 +214,8 @@ def get_overview(
             "is_verified_merchant": a.is_verified_merchant,
             "completed_orders": a.completed_orders,
             "completion_rate": a.completion_rate,
-            "adv_url": a.adv_url,
+            "adv_url": _direct_ad_url(a.exchange_code, a.merchant_id, a.direction, a.asset, a.fiat, a.adv_url),
+            "restrictions": a.restrictions,
             "data_source": a.data_source,
             "fetched_at": a.fetched_at,
         }
@@ -185,9 +224,16 @@ def get_overview(
 
     opps = scan_arbitrage_opportunities(
         buy_dicts, sell_dicts, net_rows, capital_inr=_dec(capital_inr),
-        max_quote_age_seconds=max_quote_age_seconds, max_results=20, now=now
+        max_quote_age_seconds=max_quote_age_seconds,
+        payment_method=payment,
+        executable_only=False,
+        no_conditions_only=no_conditions_only,
+        max_btc=max_btc,
+        max_results=40,
+        now=now,
     )
     exec_opps = [o for o in opps if o["classification"] == "potentially_executable"]
+    visible_opps = exec_opps if executable_only else opps
     best_opp = exec_opps[0] if exec_opps else (opps[0] if opps else None)
 
     # Realised journal stats
@@ -233,14 +279,14 @@ def get_overview(
             "exchange": cheapest_buy.exchange_code,
             "merchant": cheapest_buy.merchant_name,
             "data_age_seconds": _age_seconds(cheapest_buy.fetched_at),
-            "url": cheapest_buy.adv_url,
+            "url": _direct_ad_url(cheapest_buy.exchange_code, cheapest_buy.merchant_id, cheapest_buy.direction, cheapest_buy.asset, cheapest_buy.fiat, cheapest_buy.adv_url),
         } if cheapest_buy else None,
         "highest_sell": {
             "price": highest_sell.price,
             "exchange": highest_sell.exchange_code,
             "merchant": highest_sell.merchant_name,
             "data_age_seconds": _age_seconds(highest_sell.fetched_at),
-            "url": highest_sell.adv_url,
+            "url": _direct_ad_url(highest_sell.exchange_code, highest_sell.merchant_id, highest_sell.direction, highest_sell.asset, highest_sell.fiat, highest_sell.adv_url),
         } if highest_sell else None,
         "coindcx_usdtinr": {
             "last_price": coindcx_spot.last_price,
@@ -263,7 +309,9 @@ def get_overview(
         "tds_withheld_inr": str(total_tds.quantize(Decimal("0.01"))),
         "monthly_target_inr": str(monthly_target),
         "monthly_target_progress_pct": progress_pct,
-        "top_opportunities": opps[:8],
+        "available_payment_methods": available_payments,
+        "total_opportunities_count": len(opps),
+        "top_opportunities": visible_opps[:20],
         "last_cycle_at": _iso(collector.last_cycle_at),
     }
 
@@ -278,6 +326,8 @@ def list_p2p_ads(
     payment: Optional[str] = Query(None),
     inr_amount: Optional[float] = Query(None),
     verified_only: bool = Query(False),
+    no_conditions_only: bool = Query(False),
+    max_btc: Optional[float] = Query(None, ge=0),
     min_completion: float = Query(0.0),
     min_orders: int = Query(0),
     max_age_seconds: int = Query(300),
@@ -302,9 +352,11 @@ def list_p2p_ads(
         else:
             freshness = r.data_source
         methods = json.loads(r.payment_methods or "[]")
-        if payment and payment.lower() != "all":
-            if not any(payment.lower() in m.lower() for m in methods):
-                continue
+        if not ad_matches_payment(methods, payment):
+            continue
+        if not ad_matches_conditions(r.restrictions, no_conditions_only=no_conditions_only, max_btc=max_btc):
+            continue
+        parsed_restrictions = parse_restrictions(r.restrictions)
         if r.completion_rate < min_completion or r.completed_orders < min_orders:
             continue
         if inr_amount is not None and inr_amount > 0:
@@ -333,7 +385,8 @@ def list_p2p_ads(
             "positive_feedback": r.positive_feedback,
             "avg_pay_minutes": r.avg_pay_minutes,
             "terms": r.terms,
-            "adv_url": r.adv_url,
+            "adv_url": _direct_ad_url(r.exchange_code, r.merchant_id, r.direction, r.asset, r.fiat, r.adv_url),
+            "restrictions": parsed_restrictions,
             "data_source": freshness,
             "is_stale": freshness == "stale",
             "fetched_at": _iso(r.fetched_at),
@@ -441,6 +494,10 @@ def list_spot_tickers(db: Session = Depends(get_db)):
 @router.get("/arbitrage/scan")
 def scan_arbitrage(
     capital_inr: float = Query(100000, gt=0),
+    payment: Optional[str] = Query(None),
+    executable_only: bool = Query(False),
+    no_conditions_only: bool = Query(False),
+    max_btc: Optional[float] = Query(None, ge=0),
     min_profit_inr: float = Query(0),
     max_quote_age_seconds: int = Query(180, ge=10),
     min_completion_rate: float = Query(0.0),
@@ -457,6 +514,7 @@ def scan_arbitrage(
         d = {
             "exchange_code": a.exchange_code,
             "adv_id": a.adv_id,
+            "merchant_id": a.merchant_id,
             "merchant_name": a.merchant_name,
             "price": a.price,
             "available_qty": a.available_qty,
@@ -466,7 +524,8 @@ def scan_arbitrage(
             "is_verified_merchant": a.is_verified_merchant,
             "completed_orders": a.completed_orders,
             "completion_rate": a.completion_rate,
-            "adv_url": a.adv_url,
+            "adv_url": _direct_ad_url(a.exchange_code, a.merchant_id, a.direction, a.asset, a.fiat, a.adv_url),
+            "restrictions": a.restrictions,
             "data_source": a.data_source,
             "fetched_at": a.fetched_at,
         }
@@ -500,6 +559,10 @@ def scan_arbitrage(
         min_completed_orders=min_completed_orders,
         verified_only=verified_only,
         allow_same_exchange=allow_same_exchange,
+        payment_method=payment,
+        executable_only=executable_only,
+        no_conditions_only=no_conditions_only,
+        max_btc=max_btc,
         tax_config=TaxConfig(tds_applicable=tds_applicable),
         max_results=60,
     )
@@ -513,7 +576,14 @@ def scan_arbitrage(
     elif rank_mode == "fastest":
         opps.sort(key=lambda r: int(r["estimated_transfer_minutes"]))
 
-    return {"count": len(opps), "capital_inr": capital_inr, "items": opps}
+    exec_count = sum(1 for o in opps if o["classification"] == "potentially_executable")
+    return {
+        "count": len(opps),
+        "executable_count": exec_count,
+        "capital_inr": capital_inr,
+        "payment": payment or "all",
+        "items": opps,
+    }
 
 
 # ──────────────────────────────────────────────

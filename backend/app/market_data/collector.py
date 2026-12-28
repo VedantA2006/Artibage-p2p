@@ -354,6 +354,7 @@ class MarketDataCollector:
                 "completed_orders": a.completed_orders,
                 "completion_rate": a.completion_rate,
                 "adv_url": a.adv_url,
+                "restrictions": a.restrictions,
                 "data_source": a.data_source,
                 "fetched_at": a.fetched_at,
             }

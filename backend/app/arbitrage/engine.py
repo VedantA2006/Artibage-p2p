@@ -7,7 +7,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Dict, List, Optional
+import json
+from typing import Any, Dict, List, Optional
 
 from app.fees.optimizer import NetworkOption, pick_best_network
 from app.tax.engine import TaxConfig, estimate_vda_tax
@@ -23,6 +24,94 @@ def _q2(val: Decimal) -> Decimal:
 
 def _q5(val: Decimal) -> Decimal:
     return val.quantize(FIVE_DP, rounding=ROUND_HALF_UP)
+
+
+_PAYMENT_SYNONYMS: Dict[str, tuple[str, ...]] = {
+    "upi": ("upi", "bhim"),
+    "imps": ("imps",),
+    "bank": ("bank", "neft", "rtgs"),
+    "bank transfer": ("bank", "neft", "rtgs"),
+    "neft": ("neft",),
+    "rtgs": ("rtgs",),
+    "paytm": ("paytm",),
+    "phonepe": ("phonepe",),
+    "google pay": ("google pay", "gpay"),
+    "gpay": ("google pay", "gpay"),
+    "erupee": ("erupee", "digital erupee"),
+    "digital erupee": ("erupee", "digital erupee"),
+}
+
+
+def ad_matches_payment(ad_methods: List[str], payment_filter: Optional[str]) -> bool:
+    """Match an advertisement's payment methods against a single or comma-separated filter."""
+    if not payment_filter or payment_filter.strip().lower() in ("", "all"):
+        return True
+    tokens = [t.strip().lower() for t in payment_filter.split(",") if t.strip()]
+    if not tokens or "all" in tokens:
+        return True
+    methods_lower = [str(m).lower() for m in (ad_methods or [])]
+    if not methods_lower:
+        return False
+    for token in tokens:
+        synonyms = _PAYMENT_SYNONYMS.get(token, (token,))
+        if any(any(syn in m for syn in synonyms) for m in methods_lower):
+            return True
+    return False
+
+
+def parse_restrictions(raw: Any) -> Dict[str, Any]:
+    """Parse structured counterparty restriction metadata from an ad."""
+    default: Dict[str, Any] = {
+        "has_conditions": False,
+        "min_btc": 0.0,
+        "min_reg_days": 0,
+        "min_orders_30d": 0,
+        "min_completion_30d": 0.0,
+        "min_volume": 0.0,
+        "extra_kyc": False,
+        "auth_maker": False,
+        "summary": [],
+    }
+    if not raw:
+        return default
+    data: Dict[str, Any] | None = None
+    if isinstance(raw, dict):
+        data = raw
+    elif isinstance(raw, str):
+        s = raw.strip()
+        if s.startswith("{"):
+            try:
+                parsed = json.loads(s)
+                if isinstance(parsed, dict):
+                    data = parsed
+            except Exception:
+                data = None
+        elif s:
+            return {**default, "has_conditions": True, "summary": [s]}
+    if not data:
+        return default
+    merged = {**default, **data}
+    merged["min_btc"] = float(merged.get("min_btc") or 0.0)
+    merged["min_reg_days"] = int(merged.get("min_reg_days") or 0)
+    merged["min_orders_30d"] = int(merged.get("min_orders_30d") or 0)
+    merged["min_completion_30d"] = float(merged.get("min_completion_30d") or 0.0)
+    merged["has_conditions"] = bool(merged.get("has_conditions"))
+    merged["summary"] = list(merged.get("summary") or [])
+    return merged
+
+
+def ad_matches_conditions(
+    restrictions_raw: Any,
+    no_conditions_only: bool = False,
+    max_btc: Optional[float] = None,
+) -> bool:
+    """Return True if an ad passes user-selected counterparty condition filters."""
+    parsed = parse_restrictions(restrictions_raw)
+    if no_conditions_only and parsed["has_conditions"]:
+        return False
+    if max_btc is not None and parsed["min_btc"] > max_btc:
+        return False
+    return True
 
 
 @dataclass
@@ -231,6 +320,10 @@ def scan_arbitrage_opportunities(
     min_completed_orders: int = 0,
     verified_only: bool = False,
     allow_same_exchange: bool = True,
+    payment_method: Optional[str] = None,
+    executable_only: bool = False,
+    no_conditions_only: bool = False,
+    max_btc: Optional[float] = None,
     tax_config: TaxConfig | None = None,
     max_results: int = 60,
     now: datetime | None = None,
@@ -239,9 +332,20 @@ def scan_arbitrage_opportunities(
     ref_now = now or datetime.now(timezone.utc)
     results: List[dict] = []
 
+    filtered_buys = [
+        a for a in buy_ads
+        if ad_matches_payment(a.get("payment_methods", []), payment_method)
+        and ad_matches_conditions(a.get("restrictions"), no_conditions_only=no_conditions_only, max_btc=max_btc)
+    ]
+    filtered_sells = [
+        a for a in sell_ads
+        if ad_matches_payment(a.get("payment_methods", []), payment_method)
+        and ad_matches_conditions(a.get("restrictions"), no_conditions_only=no_conditions_only, max_btc=max_btc)
+    ]
+
     # Pre-sort to keep scanning fast even with large order books
-    sorted_buys = sorted(buy_ads, key=lambda a: Decimal(str(a["price"])))[:35]
-    sorted_sells = sorted(sell_ads, key=lambda a: Decimal(str(a["price"])), reverse=True)[:35]
+    sorted_buys = sorted(filtered_buys, key=lambda a: Decimal(str(a["price"])))[:35]
+    sorted_sells = sorted(filtered_sells, key=lambda a: Decimal(str(a["price"])), reverse=True)[:35]
 
     for b in sorted_buys:
         b_price = Decimal(str(b["price"]))
@@ -376,6 +480,8 @@ def scan_arbitrage_opportunities(
                     "sell_completion_rate": float(s.get("completion_rate", 0)),
                     "buy_payment_methods": b.get("payment_methods", []),
                     "sell_payment_methods": s.get("payment_methods", []),
+                    "buy_restrictions": parse_restrictions(b.get("restrictions")),
+                    "sell_restrictions": parse_restrictions(s.get("restrictions")),
                     "buy_adv_url": b.get("adv_url", ""),
                     "sell_adv_url": s.get("adv_url", ""),
                     "buy_min_fiat": str(b.get("min_order_fiat", "0")),
@@ -419,5 +525,7 @@ def scan_arbitrage_opportunities(
         "ineligible": 4,
         "stale": 5,
     }
+    if executable_only:
+        results = [r for r in results if r["classification"] == "potentially_executable"]
     results.sort(key=lambda r: (priority.get(r["classification"], 9), -r["score"], -Decimal(r["after_tax_profit_inr"])))
     return results[:max_results]

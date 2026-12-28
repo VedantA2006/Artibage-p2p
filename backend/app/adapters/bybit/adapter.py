@@ -9,6 +9,7 @@ Note on direction normalization (verified against Bybit OTC response):
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import List
@@ -41,6 +42,45 @@ def _dec(val, default: str = "0") -> Decimal:
         return Decimal(str(val))
     except (InvalidOperation, TypeError, ValueError):
         return Decimal(default)
+
+
+def _build_bybit_restrictions(item: dict) -> str:
+    prefs = item.get("tradingPreferenceSet") or {}
+    min_reg_days = int(prefs.get("registerTimeThreshold") or 0) if prefs.get("hasRegisterTime") else 0
+    min_orders = int(prefs.get("orderFinishNumberDay30") or 0) if prefs.get("hasOrderFinishNumberDay30") else 0
+    min_rate = float(prefs.get("completeRateDay30") or 0.0) if prefs.get("hasCompleteRateDay30") else 0.0
+    unpost_ad = bool(prefs.get("hasUnPostAd"))
+    auth_maker = bool(item.get("authMaker"))
+    extra_verif = bool(item.get("verificationOrderSwitch"))
+
+    summary: List[str] = []
+    if min_reg_days > 0:
+        summary.append(f"Reg ≥ {min_reg_days}d")
+    if min_orders > 0:
+        summary.append(f"30d Orders ≥ {min_orders}")
+    if min_rate > 0:
+        summary.append(f"30d Rate ≥ {min_rate:g}%")
+    if unpost_ad:
+        summary.append("No Active Ad")
+    if auth_maker:
+        summary.append("Verified Maker Only")
+
+    has_conditions = bool(
+        min_reg_days > 0 or min_orders > 0 or min_rate > 0 or unpost_ad or auth_maker or extra_verif
+    )
+    return json.dumps(
+        {
+            "has_conditions": has_conditions,
+            "min_btc": 0.0,
+            "min_reg_days": min_reg_days,
+            "min_orders_30d": min_orders,
+            "min_completion_30d": min_rate,
+            "min_volume": 0.0,
+            "extra_kyc": extra_verif,
+            "auth_maker": auth_maker,
+            "summary": summary,
+        }
+    )
 
 
 class BybitP2PAdapter(BaseExchangeAdapter):
@@ -105,11 +145,20 @@ class BybitP2PAdapter(BaseExchangeAdapter):
                 pay_mins = None
 
             action_type = "1" if user_direction == "BUY" else "0"
+            side_slug = "buy" if user_direction == "BUY" else "sell"
+            user_mask_id = str(item.get("userMaskId") or item.get("userId") or "").strip()
+            if user_mask_id == "0":
+                user_mask_id = ""
+            direct_url = (
+                f"https://www.bybit.com/en/p2p/profile/{user_mask_id}/{asset}/{fiat}/item"
+                if user_mask_id
+                else f"https://www.bybit.com/en/p2p/{side_slug}/{asset}/{fiat}?actionType={action_type}&token={asset}&fiat={fiat}"
+            )
             ads.append(
                 NormalizedP2PAd(
                     exchange_code=self.code,
                     adv_id=adv_id,
-                    merchant_id=str(item.get("userMaskId") or item.get("userId") or ""),
+                    merchant_id=user_mask_id,
                     merchant_name=str(item.get("nickName", "Unknown")),
                     asset=asset,
                     fiat=fiat,
@@ -126,11 +175,11 @@ class BybitP2PAdapter(BaseExchangeAdapter):
                     avg_release_minutes=None,
                     avg_pay_minutes=pay_mins,
                     terms=str(item.get("remark") or "")[:500],
-                    adv_url=f"https://www.bybit.com/fiat/trade/otc/?actionType={action_type}&token={asset}&fiat={fiat}",
+                    adv_url=direct_url,
                     data_source="live",
                     source_timestamp=now,
                     fetched_at=now,
-                    restrictions="Maker auth required" if item.get("authMaker") else "",
+                    restrictions=_build_bybit_restrictions(item),
                 )
             )
         return ads
