@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Node / Next.js
+node_modules/
+frontend/.next/
+frontend/out/
+frontend/tsconfig.tsbuildinfo
+
+# Local data, logs & secrets
+.env
+data/.local_key
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/backups/
+logs/*.log
+
+# OS
+.DS_Store
+Thumbs.db
