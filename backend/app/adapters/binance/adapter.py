@@ -42,6 +42,7 @@ class BinanceP2PAdapter(BaseExchangeAdapter):
         fiat: str,
         user_direction: str,
         rows: int,
+        publisher_type: str | None = "merchant",
     ) -> List[NormalizedP2PAd]:
         payload = {
             "asset": asset,
@@ -50,7 +51,7 @@ class BinanceP2PAdapter(BaseExchangeAdapter):
             "page": 1,
             "rows": min(max(rows, 5), 20),
             "payTypes": [],
-            "publisherType": None,
+            "publisherType": publisher_type,
             "transAmount": "",
         }
         headers = {
@@ -70,6 +71,9 @@ class BinanceP2PAdapter(BaseExchangeAdapter):
             advertiser = entry.get("advertiser") or {}
             adv_no = str(adv.get("advNo", ""))
             if not adv_no:
+                continue
+            # Skip ads Binance explicitly marks as non-tradable
+            if adv.get("isTradable") is False:
                 continue
 
             methods = []
@@ -92,7 +96,7 @@ class BinanceP2PAdapter(BaseExchangeAdapter):
 
             is_verified = (
                 str(advertiser.get("userType", "")).lower() == "merchant"
-                or str(adv.get("classify", "")).lower() == "profession"
+                or publisher_type == "merchant"
             )
 
             pay_time_min = adv.get("payTimeLimit")
@@ -100,6 +104,9 @@ class BinanceP2PAdapter(BaseExchangeAdapter):
                 pay_time = float(pay_time_min) if pay_time_min is not None else None
             except (TypeError, ValueError):
                 pay_time = None
+
+            priv_desc = entry.get("privilegeDesc")
+            restriction_text = str(priv_desc) if priv_desc else ""
 
             side_slug = "buy" if user_direction == "BUY" else "sell"
             ads.append(
@@ -127,7 +134,7 @@ class BinanceP2PAdapter(BaseExchangeAdapter):
                     data_source="live",
                     source_timestamp=now,
                     fetched_at=now,
-                    restrictions="",
+                    restrictions=restriction_text,
                 )
             )
         return ads
@@ -138,12 +145,22 @@ class BinanceP2PAdapter(BaseExchangeAdapter):
         fiat: str = "INR",
         rows: int = 20,
     ) -> List[NormalizedP2PAd]:
+        async def _collect(client: httpx.AsyncClient) -> List[NormalizedP2PAd]:
+            # Fetch verified merchants first (matches Binance default UI), then all public ads
+            seen = set()
+            out: List[NormalizedP2PAd] = []
+            for direction in ("BUY", "SELL"):
+                for pub_type in ("merchant", None):
+                    batch = await self._query_side(client, asset, fiat, direction, rows, publisher_type=pub_type)
+                    for ad in batch:
+                        key = (ad.adv_id, ad.direction)
+                        if key not in seen:
+                            seen.add(key)
+                            out.append(ad)
+            return out
+
         if self._external_client:
-            buys = await self._query_side(self._external_client, asset, fiat, "BUY", rows)
-            sells = await self._query_side(self._external_client, asset, fiat, "SELL", rows)
-            return buys + sells
+            return await _collect(self._external_client)
 
         async with httpx.AsyncClient(timeout=15.0) as client:
-            buys = await self._query_side(client, asset, fiat, "BUY", rows)
-            sells = await self._query_side(client, asset, fiat, "SELL", rows)
-            return buys + sells
+            return await _collect(client)

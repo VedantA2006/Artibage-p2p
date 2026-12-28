@@ -73,7 +73,7 @@ export default function TerminalPage() {
   const [p2pDir, setP2pDir] = useState("BUY");
   const [p2pExchange, setP2pExchange] = useState("all");
   const [p2pPayment, setP2pPayment] = useState("all");
-  const [p2pVerified, setP2pVerified] = useState(false);
+  const [p2pVerified, setP2pVerified] = useState(true);
   const [p2pSort, setP2pSort] = useState("price_asc");
 
   // Arbitrage filters
@@ -111,13 +111,13 @@ export default function TerminalPage() {
     try {
       setError("");
       const [ov, ads, sp, ar, ex] = await Promise.all([
-        apiFetch(`/overview?capital_inr=${capital}`),
+        apiFetch(`/overview?capital_inr=${capital}&verified_only=${p2pVerified}`),
         apiFetch(
           `/p2p/ads?direction=${p2pDir}&exchange=${p2pExchange}&payment=${p2pPayment}&verified_only=${p2pVerified}&sort=${p2pSort}`
         ),
         apiFetch("/spot/tickers"),
         apiFetch(
-          `/arbitrage/scan?capital_inr=${capital}&rank_mode=${rankMode}&allow_same_exchange=${allowSameEx}`
+          `/arbitrage/scan?capital_inr=${capital}&rank_mode=${rankMode}&allow_same_exchange=${allowSameEx}&verified_only=${p2pVerified}`
         ),
         apiFetch("/exchanges"),
       ]);
@@ -270,6 +270,14 @@ export default function TerminalPage() {
             </span>
           </div>
           <div className="flex items-center gap-2">
+            <label className="flex items-center gap-1.5 text-xs bg-terminal-card border border-terminal-border rounded px-2 py-1 cursor-pointer hidden sm:flex" title="Matches Binance/Bybit default UI (Only show verified merchant ads)">
+              <input
+                type="checkbox"
+                checked={p2pVerified}
+                onChange={(e) => setP2pVerified(e.target.checked)}
+              />
+              <span className={p2pVerified ? "text-emerald-300" : "text-gray-400"}>Verified Only</span>
+            </label>
             <div className="flex items-center gap-1.5 text-xs bg-terminal-card border border-terminal-border rounded px-2 py-1">
               <span className="text-gray-400">Capital:</span>
               <input

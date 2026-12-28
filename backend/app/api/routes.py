@@ -97,6 +97,7 @@ async def trigger_refresh():
 def get_overview(
     capital_inr: float = Query(100000, gt=0),
     max_quote_age_seconds: int = Query(180, ge=10),
+    verified_only: bool = Query(True),
     db: Session = Depends(get_db),
 ):
     now = datetime.now(timezone.utc)
@@ -107,8 +108,18 @@ def get_overview(
     ]
 
     ads = db.query(P2PAdvertisement).filter(P2PAdvertisement.is_active == True).all()  # noqa: E712
-    fresh_buys = [a for a in ads if a.direction == "BUY" and _age_seconds(a.fetched_at) <= max_quote_age_seconds]
-    fresh_sells = [a for a in ads if a.direction == "SELL" and _age_seconds(a.fetched_at) <= max_quote_age_seconds]
+    fresh_buys = [
+        a for a in ads
+        if a.direction == "BUY"
+        and _age_seconds(a.fetched_at) <= max_quote_age_seconds
+        and (not verified_only or a.is_verified_merchant)
+    ]
+    fresh_sells = [
+        a for a in ads
+        if a.direction == "SELL"
+        and _age_seconds(a.fetched_at) <= max_quote_age_seconds
+        and (not verified_only or a.is_verified_merchant)
+    ]
 
     cheapest_buy = min(fresh_buys, key=lambda a: _dec(a.price)) if fresh_buys else None
     highest_sell = max(fresh_sells, key=lambda a: _dec(a.price)) if fresh_sells else None
