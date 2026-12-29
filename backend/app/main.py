@@ -42,7 +42,7 @@ async def lifespan(_app: FastAPI):
     except Exception as exc:
         logger.warning("Initial collection failed (will retry automatically): %s", exc)
 
-    interval = max(15, settings.default_poll_interval_seconds)
+    interval = max(5, settings.default_poll_interval_seconds)
     scheduler.add_job(
         collector.collect_once,
         "interval",

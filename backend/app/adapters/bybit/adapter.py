@@ -19,21 +19,23 @@ from app.adapters.base import BaseExchangeAdapter, NormalizedP2PAd
 
 BYBIT_P2P_URL = "https://api2.bybit.com/fiat/otc/item/online"
 
-# Common Bybit INR payment method ID -> human-readable name mapping
+# Verified official Bybit INR payment method ID -> human-readable name mapping
+# (Fetched from https://api2.bybit.com/fiat/otc/configuration/queryAllPaymentList)
 BYBIT_PAYMENT_MAP = {
     "14": "Bank Transfer",
+    "18": "Cash Deposit to Bank",
+    "29": "Google Pay",
+    "32": "IMPS",
     "40": "Bank Transfer (India)",
-    "58": "IMPS",
-    "65": "NEFT",
-    "78": "UPI",
-    "82": "PhonePe",
-    "104": "Google Pay",
-    "160": "Paytm",
-    "384": "IMPS",
-    "385": "UPI",
-    "585": "Bank Transfer (India)",
+    "42": "MobiKwik",
+    "55": "Paytm",
+    "57": "PhonePe",
+    "82": "UPI",
+    "220": "Bank Transfer (India)",
+    "569": "State Bank",
+    "580": "NEFT",
+    "615": "Digital eRupee",
     "645": "Digital eRupee",
-    "1": "Bank Transfer",
 }
 
 
@@ -127,6 +129,14 @@ class BybitP2PAdapter(BaseExchangeAdapter):
             adv_id = str(item.get("id", ""))
             if not adv_id:
                 continue
+
+            # Skip ads whose country restriction explicitly excludes India (IND)
+            prefs = item.get("tradingPreferenceSet") or {}
+            if fiat.upper() == "INR" and prefs.get("hasNationalLimit"):
+                raw_limit = str(prefs.get("nationalLimit") or "").upper()
+                allowed_countries = {c.strip() for c in raw_limit.split(",") if c.strip()}
+                if allowed_countries and "IND" not in allowed_countries:
+                    continue
 
             raw_payments = item.get("payments") or []
             methods = [BYBIT_PAYMENT_MAP.get(str(p), f"Method {p}") for p in raw_payments]

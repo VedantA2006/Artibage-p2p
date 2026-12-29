@@ -29,8 +29,8 @@ def _q5(val: Decimal) -> Decimal:
 _PAYMENT_SYNONYMS: Dict[str, tuple[str, ...]] = {
     "upi": ("upi", "bhim"),
     "imps": ("imps",),
-    "bank": ("bank", "neft", "rtgs"),
-    "bank transfer": ("bank", "neft", "rtgs"),
+    "bank": ("bank transfer", "bankindia", "state bank", "neft", "rtgs"),
+    "bank transfer": ("bank transfer", "bankindia", "state bank", "neft", "rtgs"),
     "neft": ("neft",),
     "rtgs": ("rtgs",),
     "paytm": ("paytm",),
@@ -39,6 +39,8 @@ _PAYMENT_SYNONYMS: Dict[str, tuple[str, ...]] = {
     "gpay": ("google pay", "gpay"),
     "erupee": ("erupee", "digital erupee"),
     "digital erupee": ("erupee", "digital erupee"),
+    "cash deposit": ("cash deposit",),
+    "cash deposit to bank": ("cash deposit",),
 }
 
 

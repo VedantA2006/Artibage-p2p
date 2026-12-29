@@ -31,7 +31,7 @@ class Settings(BaseSettings):
 
     database_url: str = f"sqlite:///{(DATA_DIR / 'elvaris.db').as_posix()}"
 
-    default_poll_interval_seconds: int = 30
+    default_poll_interval_seconds: int = 5
     stale_quote_max_age_seconds: int = 120
 
     elvaris_secret_key: str = ""

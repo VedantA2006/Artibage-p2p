@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.adapters.binance.adapter import BinanceP2PAdapter
 from app.adapters.bybit.adapter import BybitP2PAdapter
 from app.adapters.indian_exchanges.coindcx import CoinDCXAdapter
+from app.adapters.indian_exchanges.zebpay import ZebPayAdapter
 from app.arbitrage.engine import scan_arbitrage_opportunities
 from app.config.registry import DEFAULT_NETWORK_FEES, EXCHANGE_REGISTRY
 from app.database.session import SessionLocal
@@ -84,6 +85,7 @@ class MarketDataCollector:
             "binance": BinanceP2PAdapter(),
             "bybit": BybitP2PAdapter(),
             "coindcx": CoinDCXAdapter(),
+            "zebpay": ZebPayAdapter(),
         }
         self._running_lock = asyncio.Lock()
         self.last_cycle_at: datetime | None = None

@@ -117,6 +117,7 @@ const PAYMENT_OPTIONS = [
   "Google Pay",
   "Paytm",
   "Digital eRupee",
+  "Cash Deposit to Bank",
 ];
 
 type DealStatusFilter = "all" | "executable" | "review" | "ineligible";
@@ -320,7 +321,7 @@ export default function TerminalPage() {
 
   useEffect(() => {
     loadCore();
-    const timer = setInterval(loadCore, 15000);
+    const timer = setInterval(loadCore, 5000);
     return () => clearInterval(timer);
   }, [loadCore]);
 
@@ -1224,6 +1225,66 @@ export default function TerminalPage() {
                   </CardContent>
                 </Card>
               </div>
+
+              {/* Total Potential Profit Banner (unique non-overlapping executable deals) */}
+              {(() => {
+                const execList = opportunities.filter(
+                  (o: any) =>
+                    o.classification === "potentially_executable" &&
+                    Number(o.after_tax_profit_inr) > 0
+                );
+                const sorted = [...execList].sort(
+                  (a: any, b: any) =>
+                    Number(b.after_tax_profit_inr) - Number(a.after_tax_profit_inr)
+                );
+                const usedBuy = new Set<string>();
+                const usedSell = new Set<string>();
+                const uniqueDeals: any[] = [];
+                for (const d of sorted) {
+                  const bKey = `${d.buy_exchange}:${d.buy_adv_id}`;
+                  const sKey = `${d.sell_exchange}:${d.sell_adv_id}`;
+                  if (usedBuy.has(bKey) || usedSell.has(sKey)) continue;
+                  usedBuy.add(bKey);
+                  usedSell.add(sKey);
+                  uniqueDeals.push(d);
+                }
+                const totalAfterTax = uniqueDeals.reduce(
+                  (acc, d) => acc + Number(d.after_tax_profit_inr || 0),
+                  0
+                );
+                const totalPreTax = uniqueDeals.reduce(
+                  (acc, d) => acc + Number(d.economic_profit_inr || 0),
+                  0
+                );
+                const capitalNeeded = uniqueDeals.length * capital;
+                return (
+                  <Card className="border-emerald-500/30 bg-emerald-500/[0.04] dark:bg-emerald-500/[0.06]">
+                    <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                          Total Profit Potential Right Now (Non-Overlapping Deals)
+                        </div>
+                        <div className="text-xs text-muted-foreground tabular-nums">
+                          Completing all <strong className="text-foreground">{uniqueDeals.length}</strong> unique executable trades
+                          {execList.length > uniqueDeals.length
+                            ? ` (from ${execList.length} total, deduplicated by ad)`
+                            : ""}{" "}
+                          · Pre-tax: <strong className="text-foreground">{fmtINR(totalPreTax)}</strong>
+                          {" · "}Capital needed if simultaneous: <strong className="text-foreground">{fmtINR(capitalNeeded, 0)}</strong>
+                        </div>
+                      </div>
+                      <div className="text-left sm:text-right shrink-0">
+                        <div className="text-2xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                          +{fmtINR(totalAfterTax)}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground">
+                          Est. after tax · Live (5s refresh)
+                        </div>
+                      </div>
+                    </CardContent>
+                  </Card>
+                );
+              })()}
 
               {/* Monthly Target Bar */}
               <Card>
